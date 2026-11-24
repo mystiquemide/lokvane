@@ -1,7 +1,8 @@
 import { promises as fs } from "fs";
 import path from "path";
 
-const DIR = path.join(process.cwd(), "data");
+// Vercel functions can only write to /tmp, which lasts for the life of one instance.
+const DIR = process.env.VERCEL ? "/tmp/lokvane-data" : path.join(process.cwd(), "data");
 
 export type Rule = { id: string; text: string; sourceEvalId: string; createdAt: string };
 export type Round = {

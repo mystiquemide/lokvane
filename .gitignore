@@ -12,3 +12,5 @@ memory.md
 AGENTS.md
 CLAUDE.md
 tsconfig.tsbuildinfo
+.vercel
+.env*
