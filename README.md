@@ -15,9 +15,9 @@ Lokvane now runs its main operations as saved [OpenServ Graph Sharding](https://
 
 | Graph | Job | Steps | Status |
 |---|---|---|---|
-| Lokvane Learn | Turns Reppo critiques into new playbook rules and checks every rule cites a real eval id | 16: 14 scripts, 1 decision, 1 agent | Built and tested, behind a flag |
-| Lokvane Revise | Rewrites a listing from Reppo's critiques and marks each one addressed, partly addressed or not addressed | 8: 4 scripts, 1 decision, 3 agents | Built and tested, behind a flag |
-| Lokvane Fix | Finds translation errors and writes the corrected listing | 11: 7 scripts, 1 decision, 3 agents | Wired with fallback, being rebuilt as v2 |
+| Lokvane Learn | Turns Reppo critiques into new playbook rules and checks every rule cites a real eval id | 16: 14 scripts, 1 decision, 1 agent | Live, falls back to the single call on error |
+| Lokvane Revise | Rewrites a listing from Reppo's critiques and marks each one addressed, partly addressed or not addressed | 8: 4 scripts, 1 decision, 3 agents | Live behind the "Improve with this feedback" button on `/check` |
+| Lokvane Fix (v2) | Finds translation errors and writes the corrected listing | 7: 6 scripts, 1 agent | Live, falls back to the single call when its checks fail |
 
 Why a graph: number, unit and length checks are code, not model guesses. The agent only handles judgment, and a decision step skips the rewrite when no critique is actionable. If a graph run fails or its own checks fail, the route falls back to the single SERV Reasoning call, so a visitor never gets an empty result.
 
@@ -50,7 +50,7 @@ A completed Revise run in the console: 6 of its 8 steps ran, in 2.6 seconds, for
 
 ![Completed Revise run](docs/screens/graph-06-revise-run.png)
 
-Lokvane Fix v2: one agent compares the listing, and scripts scan it, check the agent's output, silently drop any error whose quoted phrase is not in the machine text, and retry once. It has not been wired into the app yet.
+Lokvane Fix v2: scripts scan the listing, one agent compares it with the machine translation, and scripts then check the agent's output, drop any error whose quoted phrase is not in the machine text, check numbers, title and tag limits, and retry once. When its checks pass, the answer is served from the graph and the result card shows the run id.
 
 ![Lokvane Fix v2 graph canvas](docs/screens/graph-07-fix-v2-canvas.png)
 
@@ -79,7 +79,7 @@ What this bought, measured on live runs:
 - Revise: one run used 2,587 tokens, fixed a missing "dishwasher safe" in the title and marked both critiques addressed, with `checks.ok: true`.
 - Safety: a revision that drops a number or breaks the title or tag limits fails the script check, retries once, and otherwise returns the original listing unchanged.
 
-Honest limits: the first Fix graph was unreliable (about two thirds of runs fell back), so Fix still serves from the single call until its rebuilt version passes. Three runs is not a benchmark.
+Honest limits: Fix v2 passed its own checks on 4 of 5 test runs, and when it doesn't, the route falls back to the single call. Runs are few, so this is not a benchmark.
 
 How it is called ([lib/graphs.ts](lib/graphs.ts)): `POST https://inference-api.openserv.ai/v1/responses` with the graph id as `model` and the JSON input as `instructions`. The result is the graph's output JSON, and the run id comes back in a response header so each run can be found in the OpenServ console.
 
