@@ -9,6 +9,90 @@ Lokvane finds what Etsy's auto-translation got wrong in each market, fixes the l
 
 ---
 
+## What's new: Graph Sharding (Expansion Round)
+
+Lokvane now runs its main operations as saved [OpenServ Graph Sharding](https://www.openserv.ai/hackathon-2-expansion-round) graphs. Graph Sharding splits one big prompt into a graph of small steps: Script nodes run plain JavaScript in a sandbox (no model, no cost), Decision nodes branch on a value, and Agent nodes call a model, each with its own model and reasoning effort. The graph is saved once and called by id through the Responses API.
+
+| Graph | Job | Steps | Status |
+|---|---|---|---|
+| Lokvane Learn | Turns Reppo critiques into new playbook rules and checks every rule cites a real eval id | 16: 14 scripts, 1 decision, 1 agent | Built and tested, behind a flag |
+| Lokvane Revise | Rewrites a listing from Reppo's critiques and marks each one addressed, partly addressed or not addressed | 8: 4 scripts, 1 decision, 3 agents | Built and tested, behind a flag |
+| Lokvane Fix | Finds translation errors and writes the corrected listing | 11: 7 scripts, 1 decision, 3 agents | Wired with fallback, being rebuilt as v2 |
+
+Why a graph: number, unit and length checks are code, not model guesses. The agent only handles judgment, and a decision step skips the rewrite when no critique is actionable. If a graph run fails or its own checks fail, the route falls back to the single SERV Reasoning call, so a visitor never gets an empty result.
+
+```mermaid
+flowchart LR
+  A[Reppo critiques] --> B[Script: normalize and count numbers]
+  B --> C{Decision: anything actionable?}
+  C -- yes --> D[Agent: revise listing and tag each critique]
+  C -- no --> E[Agent: return listing unchanged]
+  D --> F[Script: validate numbers, title length, tags]
+  F -- ok --> G[Revised listing and statuses]
+  F -- failed --> H[Agent: one retry, else keep original]
+```
+
+### Screens from the OpenServ console
+
+The three graphs, saved and ready, with their recorded run cost.
+
+![Graphs list in the OpenServ console](docs/screens/graph-01-list.png)
+
+Lokvane Learn: one agent drafts candidate rules, a decision judges them, and scripts check that every rule cites a real Reppo eval id before it is saved. The row of select nodes below the decision are scripts, one per combination of candidates that can be kept.
+
+![Lokvane Learn graph canvas](docs/screens/graph-02-learn-canvas.png)
+
+Lokvane Revise: scripts prepare the critiques and measure the current listing, a decision routes to a rewrite or a no-op, and a script validates the result with a retry loop.
+
+![Lokvane Revise graph canvas](docs/screens/graph-03-revise-canvas.png)
+
+A completed Revise run in the console: 6 of its 8 steps ran, in 2.6 seconds, for $0.0004. Each node shows DONE and the run keeps its full input and output.
+
+![Completed Revise run](docs/screens/graph-06-revise-run.png)
+
+Lokvane Fix v2: one agent compares the listing, and scripts scan it, check the agent's output, silently drop any error whose quoted phrase is not in the machine text, and retry once. It has not been wired into the app yet.
+
+![Lokvane Fix v2 graph canvas](docs/screens/graph-07-fix-v2-canvas.png)
+
+An agent step: a short goal, the model it runs on, and the branch it takes next.
+
+![Agent step details](docs/screens/graph-04-agent-step.png)
+
+A script step: plain JavaScript that checks numbers, title length and tag count, with no model call.
+
+![Script step code](docs/screens/graph-05-script-step.png)
+
+### How the work is split
+
+The rule: anything that has one right answer runs as code, anything that is a yes or no runs as a decision, and only judgment calls go to a model.
+
+| Kind | Used for | Why it fits |
+|---|---|---|
+| Script (free, no model) | Counting numbers and units in the original and the revision, checking title length and tag count, cleaning and numbering Reppo's critiques, dropping rules that cite an eval id Reppo never issued, removing duplicates, capping rules at 3 | The answer is exact. A model can miss a number, a script cannot, and it costs nothing |
+| Decision | Is any critique actionable? Did the checks pass, and is a retry left? | A boolean or enum branch, so the graph skips model calls it does not need |
+| Agent | Reading German listing text and critiques, rewriting the listing, tagging each critique addressed, partly addressed or not addressed, and proposing new playbook rules | Needs language judgment |
+
+Models: every agent step runs on GPT-6-Luna ($0.13 per million input tokens, $0.65 per million output). Each step is small and its output is checked by a script right after, so the cheapest tier is enough, and a step that needs more can be pinned to a stronger model without regenerating the graph. The old single call sent everything to one model at one price and had no checks.
+
+What this bought, measured on live runs:
+- Learn: one run returned 2 valid rules in 4.4 seconds for about $0.0004.
+- Revise: one run used 2,587 tokens, fixed a missing "dishwasher safe" in the title and marked both critiques addressed, with `checks.ok: true`.
+- Safety: a revision that drops a number or breaks the title or tag limits fails the script check, retries once, and otherwise returns the original listing unchanged.
+
+Honest limits: the first Fix graph was unreliable (about two thirds of runs fell back), so Fix still serves from the single call until its rebuilt version passes. Three runs is not a benchmark.
+
+How it is called ([lib/graphs.ts](lib/graphs.ts)): `POST https://inference-api.openserv.ai/v1/responses` with the graph id as `model` and the JSON input as `instructions`. The result is the graph's output JSON, and the run id comes back in a response header so each run can be found in the OpenServ console.
+
+New API surface:
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| `POST` | `/api/revise` | `{ original, current, fixEvalId, marketKey }` | `{ revised, statuses[], checks, path }` |
+
+`/api/fix` and `/api/learn` now also return a `path` field that says whether the graph or the single call served the request.
+
+---
+
 ## The problem
 
 Etsy automatically machine-translates every listing into the buyer's language ([Etsy Help](https://help.etsy.com/hc/articles/360000343048)). Sellers can't read most of those languages, so they can't check what buyers actually see. They report errors that change what is being sold:
@@ -304,6 +388,9 @@ Sample IDs: `glassware`, `ring`, `candle`, `print`.
 |---|---|---|
 | `SERV_API_KEY` | Yes | SERV Reasoning API key |
 | `REPPO_API_KEY` | Yes | Reppo Evaluation API key |
+| `LOKVANE_FIX_GRAPH_ID` | No | Graph id (`gr_...`) for the Fix graph, falls back to the single call when unset |
+| `LOKVANE_LEARN_GRAPH_ID` | No | Graph id for the Learn graph |
+| `LOKVANE_REVISE_GRAPH_ID` | No | Graph id for the Revise graph, `/api/revise` is off until set |
 | `SERV_MODEL` | No | SERV Reasoning model, defaults to `gpt-5.4-mini` |
 | `DAILY_FIX_LIMIT` | No | Fixes allowed per day across all visitors, defaults to 60 |
 | `DAILY_EVAL_LIMIT` | No | Reppo evaluations allowed per day across all visitors, defaults to 30 (15 checks) |
