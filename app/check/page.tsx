@@ -7,7 +7,11 @@ import { Nav } from "@/components/Nav";
 import { SAMPLES } from "@/lib/samples";
 
 type Err = { machine: string; problem: string; fix: string };
-type Fix = { errors: Err[]; fixed: { title: string; description: string; tags: string[] }; rulesUsed: number; model: string };
+type Fix = { errors: Err[]; fixed: { title: string; description: string; tags: string[] }; rulesUsed: number; model: string; path?: RunPath };
+type RunPath = { kind: "graph" | "single-call"; runId?: string | null; ms?: number; tokens?: { input: number; output: number } | null };
+type Revision = { revised: { title: string; description: string; tags: string[] }; statuses: { id: string; status: "addressed" | "partly_addressed" | "not_addressed"; note: string }[]; critiques: { id: string; text: string }[]; path: RunPath };
+const STATUS_LABEL = { addressed: "Addressed", partly_addressed: "Partly addressed", not_addressed: "Not addressed" } as const;
+const runLine = (p?: RunPath) => p?.kind === "graph" ? `Graph Sharding run ${String(p.runId ?? "").slice(0, 8)} · ${((p.ms ?? 0) / 1000).toFixed(1)}s` : "single SERV call";
 type Verdict = { evalId: string; status: string; score: number | null; route: string | null; decision: string | null; confidence: string | null; reason: string | null };
 type Rule = { id: string; text: string; sourceEvalId: string; createdAt: string };
 type Round = { round: number; listingTitle: string; baselineEvalId: string; fixEvalId: string; baselineScore: number | null; fixScore: number | null; rulesUsed: number };
@@ -53,6 +57,9 @@ export default function LokvaneApp() {
   const [added, setAdded] = useState<Rule[]>([]);
   const [playbook, setPlaybook] = useState<Rule[]>([]);
   const [rounds, setRounds] = useState<Round[]>([]);
+  const [revision, setRevision] = useState<Revision | null>(null);
+  const [revising, setRevising] = useState(false);
+  const [reviseError, setReviseError] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
   const [error, setError] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState(0);
@@ -73,11 +80,11 @@ export default function LokvaneApp() {
     const s = SAMPLES.find((x) => x.id === id);
     if (!s) return;
     setSampleId(id); setOriginal(s.original); setMachine(s.machine);
-    setFix(null); setBaseline(null); setLokvane(null); setAdded([]); setPhase("idle"); setError(null);
+    setFix(null); setBaseline(null); setLokvane(null); setAdded([]); setPhase("idle"); setError(null); setRevision(null); setReviseError(null);
   }
 
   async function run() {
-    setError(null); setFix(null); setBaseline(null); setLokvane(null); setAdded([]);
+    setError(null); setFix(null); setBaseline(null); setLokvane(null); setAdded([]); setRevision(null); setReviseError(null);
     try {
       setPhase("fixing");
       const f = await post<Fix>("/api/fix", { original, machine, marketKey: "de" });
@@ -99,6 +106,18 @@ export default function LokvaneApp() {
     } catch (e) {
       setError(friendly((e as Error).message));
       setPhase("idle");
+    }
+  }
+
+  async function revise() {
+    if (!fix || !lokvane) return;
+    setRevising(true); setReviseError(null);
+    try {
+      setRevision(await post<Revision>("/api/revise", { original, current: fix.fixed, fixEvalId: lokvane.evalId, marketKey: "de" }));
+    } catch (e) {
+      setReviseError((e as Error).message);
+    } finally {
+      setRevising(false);
     }
   }
 
@@ -184,7 +203,7 @@ export default function LokvaneApp() {
                   <div className="mt-4 flex flex-wrap gap-1.5">
                     {fix.fixed.tags.map((t) => <span key={t} className="rounded-md border border-line bg-panel-2 px-2 py-0.5 text-xs">{t}</span>)}
                   </div>
-                  <p className="mt-4 font-mono text-[11px] text-faint">{fix.rulesUsed} playbook rules applied · SERV Reasoning · {fix.model}</p>
+                  <p className="mt-4 font-mono text-[11px] text-faint">{fix.rulesUsed} playbook rules applied · {fix.path?.kind === "graph" ? runLine(fix.path) : `SERV Reasoning · ${fix.model}`}</p>
                 </motion.div>
               </>
             )}
@@ -195,6 +214,43 @@ export default function LokvaneApp() {
           <ScoreCard title="Etsy auto-translation" v={baseline} />
           <ScoreCard title="Lokvane fix" v={lokvane} delta={delta} highlight />
         </div>
+
+        {phase === "done" && fix && lokvane && (
+          <section className="mt-6 rounded-2xl border border-line bg-panel p-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <p className="font-mono text-xs text-muted">Revise</p>
+                <p className="mt-1 text-sm text-muted">Send Reppo's critiques of the Lokvane fix back through a graph. It rewrites the listing and marks each critique.</p>
+              </div>
+              <button onClick={revise} disabled={revising} className="inline-flex items-center gap-2 rounded-lg border border-line-2 px-4 py-2 text-sm font-medium transition hover:bg-panel-2 disabled:opacity-60">
+                {revising ? <><LoaderCircle className="h-4 w-4 animate-spin" />Revising</> : <>Improve with this feedback <ArrowRight className="h-4 w-4" /></>}
+              </button>
+            </div>
+            {reviseError && <p className="mt-4 text-sm text-err">{reviseError}</p>}
+            {revision && (
+              <div className="mt-5 grid gap-5 lg:grid-cols-2">
+                <div className="rounded-xl border border-line p-5">
+                  <p className="font-mono text-xs text-muted">Revised listing</p>
+                  <p className="mt-3 font-medium leading-snug">{revision.revised.title}</p>
+                  <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-text/80">{revision.revised.description}</p>
+                  <div className="mt-4 flex flex-wrap gap-1.5">
+                    {revision.revised.tags.map((t) => <span key={t} className="rounded-md border border-line bg-panel-2 px-2 py-0.5 text-xs">{t}</span>)}
+                  </div>
+                  <p className="mt-4 font-mono text-[11px] text-faint">{runLine(revision.path)}</p>
+                </div>
+                <ul className="space-y-2">
+                  {revision.statuses.map((st) => (
+                    <li key={st.id} className="rounded-xl border border-line bg-panel-2 p-4">
+                      <p className="text-xs text-muted">{revision.critiques.find((c) => c.id === st.id)?.text}</p>
+                      <p className={`mt-2 text-sm font-medium ${st.status === "addressed" ? "text-ok" : st.status === "partly_addressed" ? "text-text" : "text-muted"}`}>{STATUS_LABEL[st.status]}</p>
+                      <p className="mt-1 text-sm text-muted">{st.note}</p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </section>
+        )}
 
         <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_1.15fr]">
           <section className="rounded-2xl border border-line bg-panel p-6">
